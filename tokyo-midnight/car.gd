@@ -1,186 +1,188 @@
 
-extends CharacterBody3D
+extends RigidBody3D
 
-# --------------------------------
+# -------------------------
 # PERFORMANCE
-# --------------------------------
+# -------------------------
 
-const MAX_SPEED = 25.0
-const MAX_REVERSE_SPEED = 10.0
-const ACCELERATION = 14.0
-const BRAKE_FORCE = 30.0
+const ENGINE_FORCE := 22000.0
+const REVERSE_FORCE := 18000.0
 
-# --------------------------------
-# STEERING
-# --------------------------------
+const MAX_SPEED := 55.0
+const BOOST_MAX_SPEED := 85.0
 
-const TURN_SPEED = 2.2
-const DRIFT_TURN_MULTIPLIER = 1.5
+# Much stronger steering
+const STEER_TORQUE := 18000.0
+const DRIFT_TORQUE := 30000.0
 
-# --------------------------------
-# DRIFT PHYSICS
-# --------------------------------
-
-const NORMAL_GRIP = 10.0
-const DRIFT_GRIP = 0.55
-const DRIFT_SIDE_FORCE = 8.5
-
-# --------------------------------
+# -------------------------
 # BOOST
-# --------------------------------
+# -------------------------
 
-const BOOST_MULTIPLIER = 1.8
-const BOOST_ACCELERATION = 1.5
-const BOOST_DRAIN = 30.0
-const BOOST_RECHARGE = 18.0
+const BOOST_MULTIPLIER := 3.5
+const BOOST_DRAIN := 25.0
+const BOOST_RECHARGE := 18.0
 
-# --------------------------------
+# -------------------------
+# HANDLING
+# -------------------------
+
+const NORMAL_GRIP := 0.22
+const DRIFT_GRIP := 0.025
+
+const BRAKE_DAMP := 10.0
+const NORMAL_DAMP := 0.15
+
+const DRIFT_SIDE_FORCE := 7000.0
+
+# -------------------------
 # VARIABLES
-# --------------------------------
+# -------------------------
 
-var current_speed = 0.0
-var boost_amount = 100.0
-var is_drifting = false
-var is_boosting = false
+var current_speed := 0.0
+var boost_amount := 100.0
+
+var is_drifting := false
+var is_boosting := false
 
 
-func _physics_process(delta):
+func _ready() -> void:
+	can_sleep = false
+	linear_damp = NORMAL_DAMP
+	angular_damp = 1.0
 
-    # INPUT
-    var throttle = Input.get_action_strength("accelerate")
-    var reverse = Input.get_action_strength("reverse")
-    var brake = Input.get_action_strength("brake")
 
-    var steering = Input.get_axis(
-        "steer_right",
-        "steer_left"
-    )
+func _physics_process(delta: float) -> void:
 
-    # BOOST
-    is_boosting = (
-        throttle > 0
-        and Input.is_action_pressed("boost")
-        and boost_amount > 0
-    )
+	var forward := -global_transform.basis.z
+	var right := global_transform.basis.x
 
-    var speed_limit = MAX_SPEED
-    var acceleration = ACCELERATION
+	var forward_speed := linear_velocity.dot(forward)
+	var sideways_speed := linear_velocity.dot(right)
 
-    if is_boosting:
-        speed_limit *= BOOST_MULTIPLIER
-        acceleration *= BOOST_ACCELERATION
+	# INPUT
+	var accelerate := Input.is_action_pressed("accelerate")
+	var reverse := Input.is_action_pressed("reverse")
+	var brake := Input.is_action_pressed("brake")
 
-        boost_amount = maxf(
-            boost_amount - BOOST_DRAIN * delta,
-            0.0
-        )
-    else:
-        boost_amount = minf(
-            boost_amount + BOOST_RECHARGE * delta,
-            100.0
-        )
+	var steering := Input.get_axis(
+		"steer_right",
+		"steer_left"
+	)
 
-    # DRIFT DETECTION
-    is_drifting = (
-        brake > 0
-        and throttle > 0
-        and absf(steering) > 0.2
-        and current_speed > 5.0
-    )
+	# DRIFT
+	is_drifting = (
+		brake
+		and accelerate
+		and absf(steering) > 0.1
+	)
 
-    # ACCELERATION AND BRAKING
-    if is_drifting:
+	# BOOST
+	is_boosting = (
+		Input.is_action_pressed("boost")
+		and accelerate
+		and boost_amount > 0.0
+	)
 
-        current_speed = move_toward(
-            current_speed,
-            speed_limit * 0.85,
-            acceleration * 0.65 * delta
-        )
+	# -------------------------
+	# ACCELERATION
+	# -------------------------
 
-    elif brake > 0:
+	if accelerate:
 
-        current_speed = move_toward(
-            current_speed,
-            0.0,
-            BRAKE_FORCE * delta
-        )
+		var force := ENGINE_FORCE
+		var speed_limit := MAX_SPEED
 
-    elif throttle > 0:
+		if is_boosting:
+			force *= BOOST_MULTIPLIER
+			speed_limit = BOOST_MAX_SPEED
 
-        current_speed = move_toward(
-            current_speed,
-            speed_limit,
-            acceleration * delta
-        )
+		if forward_speed < speed_limit:
+			apply_central_force(forward * force)
 
-    elif reverse > 0:
+	# -------------------------
+	# REVERSE
+	# -------------------------
 
-        current_speed = move_toward(
-            current_speed,
-            -MAX_REVERSE_SPEED,
-            ACCELERATION * delta
-        )
+	if reverse and forward_speed > -MAX_SPEED * 0.4:
+		apply_central_force(-forward * REVERSE_FORCE)
 
-    else:
+	# -------------------------
+	# STEERING
+	# -------------------------
 
-        current_speed = move_toward(
-            current_speed,
-            0.0,
-            4.0 * delta
-        )
+	if absf(forward_speed) > 1.0:
 
-    # STEERING
-    var speed_ratio = clampf(
-        absf(current_speed) / MAX_SPEED,
-        0.0,
-        1.0
-    )
+		var steering_strength := STEER_TORQUE
 
-    var steering_multiplier = 1.0
+		if is_drifting:
+			steering_strength = DRIFT_TORQUE
 
-    if is_drifting:
-        steering_multiplier = DRIFT_TURN_MULTIPLIER
+		var reverse_direction := 1.0
 
-    rotation.y += (
-        steering
-        * TURN_SPEED
-        * steering_multiplier
-        * speed_ratio
-        * delta
-    )
+		if forward_speed < 0.0:
+			reverse_direction = -1.0
 
-    # SIDEWAYS MOMENTUM
-    var forward = -global_transform.basis.z
-    var right = global_transform.basis.x
+		apply_torque(
+			Vector3.UP
+			* steering
+			* steering_strength
+			* reverse_direction
+		)
 
-    var sideways_speed = velocity.dot(right)
+	# -------------------------
+	# BRAKING
+	# -------------------------
 
-    if is_drifting:
+	if brake and not is_drifting:
+		linear_damp = BRAKE_DAMP
+	else:
+		linear_damp = NORMAL_DAMP
 
-        sideways_speed += (
-            steering
-            * DRIFT_SIDE_FORCE
-            * speed_ratio
-            * delta
-        )
+	# -------------------------
+	# DRIFT CONTROL
+	# -------------------------
 
-    var grip = NORMAL_GRIP
+	if is_drifting:
 
-    if is_drifting:
-        grip = DRIFT_GRIP
+		# Allow the car to slide sideways
+		apply_central_force(
+			right * steering * DRIFT_SIDE_FORCE
+		)
 
-    sideways_speed = move_toward(
-        sideways_speed,
-        0.0,
-        grip * delta * absf(current_speed)
-    )
+		# Keep the drift angle controllable
+		var drift_forward := forward * forward_speed
+		var drift_sideways := right * sideways_speed
 
-    # FINAL VELOCITY
-    velocity = (
-        forward * current_speed
-        + right * sideways_speed
-    )
+		linear_velocity = (
+			drift_forward
+			+ drift_sideways * 0.985
+			+ Vector3.UP * linear_velocity.y
+		)
 
-    velocity.y = 0.0
+	else:
 
-    move_and_slide()
+		# Gradually restore grip
+		var sideways_velocity := right * sideways_speed
+		linear_velocity -= sideways_velocity * NORMAL_GRIP
+
+	# -------------------------
+	# BOOST METER
+	# -------------------------
+
+	if is_boosting:
+		boost_amount = maxf(
+			0.0,
+			boost_amount - BOOST_DRAIN * delta
+		)
+	else:
+		boost_amount = minf(
+			100.0,
+			boost_amount + BOOST_RECHARGE * delta
+		)
+
+	# -------------------------
+	# SPEED
+	# -------------------------
+
+	current_speed = linear_velocity.length()
